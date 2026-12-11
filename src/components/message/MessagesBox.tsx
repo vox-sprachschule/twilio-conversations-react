@@ -6,6 +6,9 @@ import React, {
   useState,
 } from "react";
 
+import { useDispatch } from "react-redux";
+import { bindActionCreators } from "redux";
+
 import { Client, Message, Paginator } from "@twilio/conversations";
 import { Box, Spinner } from "@twilio-paste/core";
 import InfiniteScroll from "react-infinite-scroll-component";
@@ -19,6 +22,8 @@ import { ReduxConversation } from "../../store/reducers/convoReducer";
 import { getSdkConversationObject } from "../../conversations-objects";
 import { ReduxMessage } from "../../store/reducers/messageListReducer";
 import { ReduxParticipant } from "../../store/reducers/participantsReducer";
+import { actionCreators } from "../../store";
+import { unexpectedErrorNotification } from "../../helpers";
 
 export async function loadMessages(
   conversation: ReduxConversation,
@@ -66,12 +71,20 @@ const MessagesBox: React.FC<MessageProps> = (props: MessageProps) => {
   const [height, setHeight] = useState(0);
   const [paginator, setPaginator] = useState<Paginator<Message> | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const dispatch = useDispatch();
+  const { addNotifications } = bindActionCreators(actionCreators, dispatch);
 
   const sdkConvo = useMemo(() => getSdkConversationObject(convo), [convo.sid]);
 
+  // AppContainer loads no messages at start, so an opened conversation gets its messages from here only.
   useEffect(() => {
     if (!messages && convo && !loadingState) {
-      loadMessages(convo, upsertMessage);
+      loadMessages(convo, upsertMessage).catch((e) =>
+        unexpectedErrorNotification(
+          `Messages not loaded: ${e.message}`,
+          addNotifications
+        )
+      );
     }
   }, []);
 

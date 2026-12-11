@@ -149,6 +149,13 @@ const AppContainer: React.FC = () => {
               );
 
               updateCurrentConversation(event.data.conversation_sid)
+
+              // Only the opened conversation gets its participants loaded; MessagesBox loads its messages.
+              await handlePromiseRejection(
+                async () =>
+                  updateParticipants(await convo.getParticipants(), convo.sid),
+                addNotifications
+              );
             } else {
               alert('Conversation SID: ' + event.data.conversation_sid + ' not found')
             }
@@ -168,6 +175,9 @@ const AppContainer: React.FC = () => {
       );
     });
 
+    // Fires at start for every conversation the user is in, and the back office adds a manager to each one they ever
+    // opened: hundreds. Loading the participants and messages of all of them at once timed the connection out
+    // ("Twilsock: request timeout") and held up sending, so they are loaded only for the opened one (upsertConvo).
     client.on("conversationJoined", (conversation) => {
       upsertConversation(conversation);
 
@@ -186,17 +196,6 @@ const AppContainer: React.FC = () => {
           addNotifications
         );
       });
-
-      handlePromiseRejection(async () => {
-        if (conversation.status === "joined") {
-          const result = await conversation.getParticipants();
-          updateParticipants(result, conversation.sid);
-
-          const messages = await conversation.getMessages();
-          upsertMessages(conversation.sid, messages.items);
-          await loadUnreadMessagesCount(conversation, updateUnreadMessages);
-        }
-      }, addNotifications);
     });
 
     client.on("conversationRemoved", async (conversation: Conversation) => {
@@ -215,25 +214,22 @@ const AppContainer: React.FC = () => {
     client.on("userUpdated", async (event) => {
       await updateUser(event.user);
     });
-    client.on("participantLeft", async (participant) => {
+    // The SDK reports participant changes in all the user's conversations; only the opened one's are shown.
+    const refreshParticipants = async (participant: Participant) => {
+      if (participant.conversation.sid !== sidRef.current) {
+        return;
+      }
+
       await handlePromiseRejection(
         async () => handleParticipantsUpdate(participant, updateParticipants),
         addNotifications
       );
-    });
-    client.on("participantUpdated", async (event) => {
-      await handlePromiseRejection(
-        async () =>
-          handleParticipantsUpdate(event.participant, updateParticipants),
-        addNotifications
-      );
-    });
-    client.on("participantJoined", async (participant) => {
-      await handlePromiseRejection(
-        async () => handleParticipantsUpdate(participant, updateParticipants),
-        addNotifications
-      );
-    });
+    };
+    client.on("participantLeft", refreshParticipants);
+    client.on("participantUpdated", ({ participant }) =>
+      refreshParticipants(participant)
+    );
+    client.on("participantJoined", refreshParticipants);
     client.on("conversationUpdated", async ({ conversation }) => {
       await handlePromiseRejection(
         () => upsertConversation(conversation),
@@ -325,11 +321,15 @@ const AppContainer: React.FC = () => {
     upsertMessages: AddMessagesType,
     updateUnreadMessages: SetUnreadMessagesType
   ) {
+    // Messages of other conversations are not kept: a conversation loads its own when it opens (MessagesBox), and
+    // keeping a few early ones would make it skip loading the rest.
+    if (sidRef.current !== message.conversation.sid) {
+      return;
+    }
+
     //transform the message and add it to redux
     await handlePromiseRejection(async () => {
-      if (sidRef.current === message.conversation.sid) {
-        await message.conversation.advanceLastReadMessageIndex(message.index);
-      }
+      await message.conversation.advanceLastReadMessageIndex(message.index);
       upsertMessages(message.conversation.sid, [message]);
       await loadUnreadMessagesCount(message.conversation, updateUnreadMessages);
     }, addNotifications);
